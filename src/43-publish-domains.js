@@ -167,6 +167,19 @@ async function servePublished(slug, env, path, opts){
       if (_ckEnabled && _prods.length) { try { var _cartHtml = cartInjection(_prods, _sid); var _bi = html.lastIndexOf('</body>'); if (_bi > -1) { html = html.slice(0,_bi) + _cartHtml + html.slice(_bi); } else { html += _cartHtml; } } catch(e){} }
     } catch(e){}
   }
+  // Preserve structured products and their name-based checkout alongside the editor catalog.
+  if(html.includes('data-wsshop') && !html.includes('window.wsPrintBuy=') && env.PRINTIFY_SITE){
+    const meta=JSON.parse(await env.KV.get('pubmeta:'+slug)||'{}');
+    if(meta.siteId===env.PRINTIFY_SITE){
+      const list=JSON.parse(await env.KV.get('products:'+meta.siteId)||'[]');
+      if(list.some(p=>p.pf)){
+        const enabled=await pubCanCheckout(env,meta.siteId);
+        const extra=renderProductGrid(list,meta.siteId,enabled,pubInquireHref(html));
+        html=html.replace(/(<section [^>]*data-wsshop[^>]*>[\s\S]*?)<\/section>/,(_,start)=>start+extra+'</section>');
+        if(enabled) html=html.replace('</body>',()=>cartInjection(list,meta.siteId)+'</body>');
+      }
+    }
+  }
   // Structured (engine) shops: when the site cannot take payments right now, hide Add to cart and the cart and
   // show "Ask about this" instead (the engine's CSS keys off body.ws-nopay).
   if (html.indexOf('data-wsshop') > -1) {

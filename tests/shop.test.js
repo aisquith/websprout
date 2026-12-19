@@ -44,6 +44,16 @@ module.exports = async function (ctx, t) {
   await sleep(500);
   const buys = await page.$$('.wsp-buy');
   t.ok(buys.length >= 2, 'shop shows buy buttons');
+  const countAfterSeparateCheckout = await page.evaluate(() => {
+    const button = document.createElement('button');
+    button.className = 'wsp-buy';
+    button.textContent = 'Check out separately';
+    document.body.appendChild(button);
+    button.click();
+    button.remove();
+    return document.querySelector('.wsp-cart b').textContent;
+  });
+  t.eq(countAfterSeparateCheckout, '0', 'separate checkout cannot add an empty item to the structured cart');
   await page.evaluate(() => { document.querySelectorAll('.ws-page.on .wsp-buy')[1].click(); document.querySelectorAll('.ws-page.on .wsp-buy')[1].click(); });
   await page.evaluate(() => document.querySelector('.wsp-cart').click()); await sleep(200);
   const tot = await page.evaluate(() => document.querySelector('[data-total]').textContent);

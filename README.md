@@ -61,3 +61,7 @@ Add these in Cloudflare → Workers & Pages → websprout → Settings → Varia
 **Content checks:** every publish and share link is checked (`53-moderation.js`) for obscene, vulgar, NSFW, hateful or scam content. Admin → Moderation lists refused or unchecked sites, can check every published site at once, and can take a site down (and block it).
 
 **Custom domains (one-time):** in the websprout.app zone, open SSL/TLS → Custom Hostnames, enable Cloudflare for SaaS and set the fallback origin to `sites.websprout.app`. Then add a Worker route `*/*` for the zone so customer domains reach the Worker. The API token needs the "SSL and Certificates: Edit" permission on the zone.
+
+### Printify staging integration
+
+Open **Edit text → Site → Products & cart → Import catalog details from Printify** on a configured staging Worker. Select products across pages and save. Review [shop isolation, supported fields and payment recovery](docs/printify-rollout.md) before testing. Disabled by default. Live Stripe keys cannot start Printify checkout.

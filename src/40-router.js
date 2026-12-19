@@ -137,6 +137,7 @@ async function wsRoute(request, env, url, _host) {
     if (url.pathname === '/api/place-photo' && request.method === 'GET') return doPlacePhoto(request, env);
     if (url.pathname === '/api/photos/use' && request.method === 'POST') { if (env.UNSPLASH_ACCESS_KEY) wsCount(env, 'unsplash', wsHour(), request); return doPhotoUse(request, env); }
     if (url.pathname === '/ws-engine.js') return new Response(wsEngineJs(), { headers: { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } });
+    if (url.pathname === '/api/printify/catalog' && _m === 'POST') return doPrintifyCatalog(request, env);
     if (url.pathname === '/products') return doProducts(request, env);
     if (url.pathname === '/store-preview') return doStorePreview(request, env);
     if (url.pathname === '/api/invoice' && request.method === 'POST') return doInvoice(request, env);
@@ -259,6 +260,7 @@ async function wsRoute(request, env, url, _host) {
     if (url.pathname === '/favicon.ico' || url.pathname === '/favicon.svg') return new Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2d7a3a"/><path d="M12 21V12" stroke="#fff" stroke-width="2.3" stroke-linecap="round"/><path d="M12 14.5C10.4 9.8 6.2 7.6 3 8.2C3.4 13 7.6 15.5 12 14.5Z" fill="#fff"/><path d="M12 13C13.5 8.2 17.8 6 21 6.6C20.6 11.4 16.4 13.9 12 13Z" fill="#fff"/></svg>', { headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=604800' } });
     if (url.pathname === '/robots.txt') return new Response(ROBOTS, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=86400' } });
     let _html = PAGE_SHELL;
+    _html = _html.replace('__WS_PRINTIFY_IMPORT__', env.PRINTIFY_IMPORT_ENABLED === '1' ? 'on' : 'off');
     // Stripe subscription link comes from an env var so it persists across code updates
     // (a hardcoded link in the file would be overwritten every time worker.js is redeployed).
     const _sub = (env.STRIPE_SUB_LINK || env.SUB_LINK || '').trim();

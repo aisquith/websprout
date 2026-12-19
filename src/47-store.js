@@ -42,6 +42,7 @@ async function doCheckout(request, env){
   var products = []; try { var raw = await env.KV.get('products:' + siteId); if (raw) products = JSON.parse(raw); } catch(e){}
   if (!Array.isArray(products) || pIdx >= products.length) return errPage('That product is no longer available.', slug);
   var product = products[pIdx];
+  if(product?.pf) return errPage("Choose your variant on the shop page.",slug);
   if (!product || !product.name) return errPage('That product is no longer available.', slug);
   // Payouts follow the site's recorded owner account (Pro + ready Stripe Connect, or the platform owner's own site).
   var payee = await wsPayee(env, siteId);
@@ -145,6 +146,22 @@ function cartInjection(products, siteId, preview){
       var co=document.getElementById("wsCartCo"); if(co){ co.onclick=checkout; }
       render();
     }
+    window.wsPrintBuy=async function(form,i){
+      var button=form.querySelector("button"), note=form.querySelector("[role=alert]");
+      if(PREVIEW){note.textContent="Checkout disabled in preview.";return;}
+      if(button.disabled)return;
+      button.disabled=true; note.textContent="Checking your selections…";
+      var option=form.querySelector("select").selectedOptions[0];
+      var answers=Array.from(form.querySelectorAll("[data-field]"),function(el){return {id:el.dataset.field,text:el.value};});
+      try{
+        var item={p:i,product:form.dataset.product,variant:Number(option.value),price:Number(option.dataset.price),qty:1,answers:answers};
+        var r=await fetch("/cart-checkout",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({site:SITE,items:[item]})});
+        var data=await r.json();
+        if(data.url){location.href=data.url;return;}
+        note.textContent=data.error||"Checkout unavailable.";
+      }catch(e){note.textContent="Could not reach checkout.";}
+      button.disabled=false;
+    };
     window.wsAddToCart=function(i){ if(!ov){ build(); } var c=gv(); c[i]=(c[i]||0)+1; sv(c); open(); };
     if(document.readyState!=="loading"){ build(); } else { document.addEventListener("DOMContentLoaded",build); }
   }catch(e){}
@@ -157,19 +174,25 @@ async function doCartCheckout(request, env){
     var b = await request.json();
     var siteId = String(b.site||'').trim();
     if(!/^[A-Za-z0-9_-]{4,40}$/.test(siteId)) return fail('Your cart is empty');
-    var items = Array.isArray(b.items) ? b.items.slice(0, 50) : [];
+    var items = Array.isArray(b.items) ? b.items : [];
+    // Reject the whole request before any invalid lines can be skipped.
+    if(items.length>50 || items.some(x=>!x || typeof x!=='object')) return fail('Invalid cart. Check your items.');
+    const personalized=items.some(x=>'product' in x || 'variant' in x || 'answers' in x);
+    if(personalized && (items.length!==1 || !Number.isSafeInteger(items[0].p) || items[0].p<0))
+      return fail('Check out a Printify product separately.');
     if(!siteId || !items.length) return fail('Your cart is empty');
     var sk = (env.STRIPE_SECRET_KEY||'').trim();
     if(!sk) return fail('Payments are not configured yet');
     var products = [];
     try{ var raw = await env.KV.get('products:'+siteId); if(raw){ products = JSON.parse(raw); } }catch(e){}
-    if(!products.length){ try{ var raw3 = await env.KV.get('v3products:'+siteId); if(raw3){ products = JSON.parse(raw3); } }catch(e){} }
+    if(!products.length || (products.some(p=>p.pf) && items.every(x=>x.n && x.p==null && !x.product))){ try{ var raw3 = await env.KV.get('v3products:'+siteId); if(raw3){ products = JSON.parse(raw3); } }catch(e){} }
     if(!products.length) return fail('This store has no products');
     // Payouts follow the site's recorded owner account (Pro + ready Stripe Connect, or the platform owner's own site).
     var payee = await wsPayee(env, siteId);
     if(!payee) return fail('This store is not currently accepting online payments');
     var stripeAccount = payee.platform ? '' : payee.account;
     if(!payee.platform && !stripeAccount) return fail('This store has not finished connecting its payment account');
+    var prepared;
     var lines = []; var total = 0;
     for(var i=0;i<items.length;i++){
       var idx = parseInt(items[i].p,10);
@@ -178,7 +201,13 @@ async function doCartCheckout(request, env){
       var qty = parseInt(items[i].qty,10)||1; if(qty<1){ qty=1; } if(qty>99){ qty=99; }
       if(isNaN(idx)||idx<0||idx>=products.length) continue;
       var prod = products[idx]; if(!prod) continue;
-      var amount = priceToCents(prod.price);
+      if(personalized && !prod.pf) return fail('Product changed. Reload the shop.');
+      if(prod.pf){
+        if(b.items.length!==1) return fail('Check out a Printify product separately.');
+        try{ prepared=await pfPrepare(env,siteId,stripeAccount,prod.pf,items[i]); }catch(_){}
+        if(!prepared) return fail('Cannot verify variant or personalization. Check your selections or contact the shop.');
+      }
+      var amount = prepared?prepared.variant.price:priceToCents(prod.price);
       if(!amount || amount<50) continue;
       total += amount*qty;
       lines.push({ name:String(prod.name||'Item').slice(0,120), amount:amount, qty:qty, desc:prod.desc?String(prod.desc).slice(0,200):'' });
@@ -189,10 +218,17 @@ async function doCartCheckout(request, env){
     var slug = '';
     try{ slug = (await env.KV.get('slugof:'+siteId))||''; }catch(e){}
     var origin = slug ? ('https://'+slug+'.websprout.app') : 'https://websprout.app';
+    if(prepared && new URL(request.url).hostname.endsWith('.workers.dev')){
+      origin=new URL(request.url).origin+'/s/'+encodeURIComponent(slug);
+    }
     var enc = encodeURIComponent;
     var sHeaders = { 'Authorization':'Bearer '+sk, 'Content-Type':'application/x-www-form-urlencoded' };
     if(stripeAccount){ sHeaders['Stripe-Account'] = stripeAccount; }
     var body = 'mode=payment&success_url='+enc(origin+'/?ws_paid=1')+'&cancel_url='+enc(origin+'/');
+    if(prepared){
+      lines[0].name=(lines[0].name+' / '+prepared.variant.title).slice(0,200);
+      body+='&metadata[pf_order]='+prepared.id+'&shipping_address_collection[allowed_countries][0]=US&phone_number_collection[enabled]=true';
+    }
     for(var li=0;li<lines.length;li++){
       body += '&line_items['+li+'][quantity]='+lines[li].qty;
       body += '&line_items['+li+'][price_data][currency]=usd';
@@ -202,9 +238,18 @@ async function doCartCheckout(request, env){
     }
     if(appFee>0){ body += '&payment_intent_data[application_fee_amount]='+appFee; }
     try { body += await wsStoreSellerText(env, siteId, slug); } catch(e){}
-    var r = await fetch('https://api.stripe.com/v1/checkout/sessions', { method:'POST', headers:sHeaders, body:body });
-    var j = await r.json();
+    try {
+      var r = await fetch('https://api.stripe.com/v1/checkout/sessions', { method:'POST', headers:sHeaders, body:body });
+      var j = await r.json();
+    } catch (_) { return fail('We could not start checkout. Please try again.'); }
     if(!r.ok || j.error || !j.url) return fail('We could not start checkout. Please try again.');
+    if(prepared){
+      if(typeof j.id!=='string' || !j.id.startsWith('cs_test_') || j.livemode!==false)
+        return fail('Expected a test checkout session.');
+      const bound=await env.PF_DB.prepare("UPDATE pf_orders SET session=? WHERE id=? AND session IS NULL AND state='pending'")
+        .bind(j.id,prepared.id).run();
+      if(bound.meta.changes!==1) return fail('Could not confirm checkout. Please try again.');
+    }
     try { await logEvent(request, env, 'store_checkout', { site: siteId, anon: true, props: { amount: total, fee: appFee, items: lines.length } }); } catch(e){}
     return succeed({ url:j.url });
   }catch(e){ return wsErr(e); }
@@ -219,7 +264,8 @@ function renderProductGrid(products, siteId, checkoutEnabled, inquireHref){
     var price = p.price ? ('<div class="wsp-price">' + esc(p.price) + '</div>') : '';
     var desc = p.desc ? ('<div class="wsp-desc">' + esc(p.desc) + '</div>') : '';
     var buy;
-    if (p.payUrl && /^https:\/\//i.test(p.payUrl)) buy = '<a class="wsp-buy" href="' + esc(p.payUrl) + '" target="_blank" rel="noopener">Buy now</a>';
+    if(p.pf) buy=pfForm(p.pf,i,esc,checkoutEnabled);
+    else if (p.payUrl && /^https:\/\//i.test(p.payUrl)) buy = '<a class="wsp-buy" href="' + esc(p.payUrl) + '" target="_blank" rel="noopener">Buy now</a>';
     else if (checkoutEnabled && siteId && priceToCents(p.price) >= 50) buy = '<button class="wsp-buy" type="button" onclick="wsAddToCart(' + i + ')">Add to cart</button>';
     else buy = inquireHref ? '<a class="wsp-buy" href="' + esc(inquireHref) + '">Inquire</a>' : '';
     return '<div class="wsp-card" data-category="' + esc(p.category||'') + '">' + img + '<div class="wsp-body"><div class="wsp-name">' + esc(p.name||'Product') + '</div>' + price + desc + buy + '</div></div>';
@@ -236,7 +282,11 @@ async function doProducts(request, env){
       const key = url.searchParams.get('key') || '';
       if (!siteId || !(await siteKeyOk(siteId, key, env))) return new Response(JSON.stringify({ error:'Invalid key' }), { status:403, headers:{'Content-Type':'application/json'} });
       let products = [];
-      try { const raw = await env.KV.get('products:' + siteId); if (raw) products = JSON.parse(raw); } catch(e){}
+      try {
+        const raw = await env.KV.get('products:' + siteId);
+        if(raw!=null) products=JSON.parse(raw);
+        if(!Array.isArray(products)) throw new Error('Invalid catalog');
+      } catch(_) { return fail('Could not load saved products. Try again.'); }
       return succeed({ ok:true, products: products });
     }
     const b = await request.json();
@@ -245,14 +295,34 @@ async function doProducts(request, env){
     let _pro = false;
     try { const _s = await getSession(request, env); if (_s){ const _u = JSON.parse((await env.KV.get('user:'+(_s.email||'').toLowerCase()))||'{}'); _pro = !!(_u && _u.plan==='pro') || ((_s.email||'').toLowerCase()===SUPPORT_EMAIL.toLowerCase()); } } catch(e){}
     if (!_pro) return fail('PRO_REQUIRED');
-    let products = Array.isArray(b.products) ? b.products.slice(0,200) : [];
-    products = products.map(function(p){ var pu=String(p.payUrl||'').trim().slice(0,600); if(!/^https:\/\//i.test(pu)) pu=''; return { name:String(p.name||'').slice(0,140), price:String(p.price||'').slice(0,40), img:String(p.img||'').slice(0,600), desc:String(p.desc||'').slice(0,500), payUrl:pu, category:String(p.category||'').slice(0,40) }; }).filter(function(p){ return p.name; });
+    if(!Array.isArray(b.products) || b.products.some(p=>!p || typeof p.name!=='string' || !p.name.trim()))
+      return fail('Invalid product data. Nothing saved.');
+    let products = b.products;
+    if(products.length>1000) return fail('Maximum 1000 products. Nothing saved.');
+    const refs=products.filter(p=>p.pf).map(p=>p.pf.id);
+    const catalog=new Map();
+    if(refs.length || b.siteId===env.PRINTIFY_SITE){
+      // Protect removal of the last mapping as well as adding or changing one.
+      const editor=(await getSession(request,env))?.email?.toLowerCase();
+      if(!editor || editor!==String(await wsSiteOwner(env,b.siteId)).toLowerCase()) return fail('Wrong Printify site or owner');
+    }
+    if(refs.length){
+      if(!pfEnabled(env,b.siteId)) return fail('Printify is unavailable for this site.');
+      if(refs.some(id=>typeof id!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id))) return fail('Invalid Printify mapping.');
+      const rows=await env.PF_DB.prepare('SELECT product,data FROM pf_catalog WHERE site=? AND shop=? AND product IN (SELECT value FROM json_each(?))').bind(b.siteId,env.PRINTIFY_SHOP,JSON.stringify(refs)).all();
+      for(const r of rows.results) catalog.set(r.product,JSON.parse(r.data));
+      if(catalog.size!==refs.length || products.some(p=>p.pf && (p.pf.shop!==env.PRINTIFY_SHOP ||
+         JSON.stringify(p.pf)!==JSON.stringify(catalog.get(p.pf.id))))) return fail('Duplicate or missing mapping. Reimport from this shop.');
+    }
+    products = products.map(function(p){ var pu=String(p.payUrl||'').trim().slice(0,600); if(!/^https:\/\//i.test(pu)) pu=''; return { pf:p.pf?catalog.get(p.pf.id):undefined, name:String(p.name||'').slice(0,140), price:String(p.price||'').slice(0,40), img:String(p.img||'').slice(0,600), desc:String(p.desc||'').slice(0,500), payUrl:p.pf?'':pu, category:String(p.category||'').slice(0,40) }; }).filter(function(p){ return p.name; });
     // Products appear on the live site without a new publish, so they get the same content check as a publish.
     if (products.length) {
       const _txt = products.map(function(p){ return [p.name, p.desc, p.category].filter(Boolean).join(' - '); }).join('\n').replace(/[<>]/g, ' ');
       const _mv = await wsModCheck(env, { name: 'Shop products', slug: '', pages: ['<p>' + _txt + '</p>'] });
       if (_mv.status === 'block') return new Response(JSON.stringify({ error: wsModMessage(_mv.category), moderation: true }), { status: 422, headers: { 'Content-Type': 'application/json' } });
     }
+    for(const p of products) if(p.pf) p.price='$'+(p.pf.variants[0].price/100).toFixed(2);
+    if(new TextEncoder().encode(JSON.stringify(products)).length>24000000) return fail('Catalog too large. Nothing saved.');
     await env.KV.put('products:' + b.siteId, JSON.stringify(products));
     return succeed({ ok:true, products: products });
   } catch(e){ return wsErr(e); }
