@@ -119,6 +119,11 @@ async function doStripeWebhook(request, env){
   const done = new Response('{"received":true}', { headers:{ 'Content-Type':'application/json' } });
   // With a live Stripe key, test-mode events (card 4242) never change a real account.
   if (ev.livemode === false && /^(sk|rk)_live_/.test(String(env.STRIPE_SECRET_KEY || '').trim())) return done;
+  if(ev.data?.object?.metadata?.pf_order){
+    if(ev.livemode!==false) return done;
+    if(!await verifyStripeSig(raw,sig,env.STRIPE_WEBHOOK_SECRET_TEST)) return new Response('bad signature',{status:400});
+    return pfPaid(env,ev,ev.data.object);
+  }
   // Stripe retries and may deliver an event twice: handle each event id once (remembered for 3 days).
   const evId = String(ev.id || '').slice(0, 100);
   // The event is marked handled only after it succeeds; on an error we answer 500 so Stripe retries it (every step is

@@ -1354,7 +1354,7 @@ const WSENGINE = (function(){
     var tt=draw&&draw.querySelector('[data-total]'),tw=draw&&draw.querySelector('.wsp-tot'),sum=total();if(tt)tt.textContent=sum>0?'$'+sum.toFixed(2):'';if(tw)tw.hidden=!(sum>0);
   }
   document.addEventListener('click',function(ev){
-    var b=ev.target.closest('.wsp-buy');if(b){cart.push({name:b.getAttribute('data-n'),price:b.getAttribute('data-p')});paint();try{pill.animate([{transform:'scale(1)'},{transform:'scale(1.14)'},{transform:'scale(1)'}],{duration:260});}catch(e){}return;}
+    var b=ev.target.closest('.wsp-buy[data-n][data-p]');if(b){cart.push({name:b.getAttribute('data-n'),price:b.getAttribute('data-p')});paint();try{pill.animate([{transform:'scale(1)'},{transform:'scale(1.14)'},{transform:'scale(1)'}],{duration:260});}catch(e){}return;}
     if(ev.target.closest('.wsp-cart')){if(draw){draw.classList.add('on');paint();}return;}
     if(ev.target.closest('.wsp-close')||ev.target.classList.contains('wsp-draw')){if(draw)draw.classList.remove('on');return;}
     var rm=ev.target.closest('[data-rm]');if(rm){cart.splice(+rm.getAttribute('data-rm'),1);paint();return;}
